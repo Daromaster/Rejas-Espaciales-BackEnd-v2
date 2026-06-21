@@ -126,7 +126,8 @@ router.post('/', async (req, res) => {
         dispositivo: nuevo.dispositivo,
         ubicacion: nuevo.ubicacion,
         fechahora: fechahoraISO,
-        nivel: nuevo.nivel || '1'
+        nivel: nuevo.nivel || '1',
+        desafios: nuevo.desafios || 0
       }])
       .select();
 
