@@ -328,8 +328,8 @@ router.post('/puntajes', async (req, res) => {
 
 // -----------------------------------------------------------------------------
 // RECORDS POR JUGADA
-// UNIQUE existente: (id_jugador, jugada, version).
-// Godot consulta/compara y decide cuándo enviar un resultado.
+// Un registro por jugador y jugada. Supabase administra atómicamente el
+// reemplazo y el máximo global de 10 registros por número de jugada.
 // -----------------------------------------------------------------------------
 
 // GET /palabras_rotas/records-por-jugada?jugada=...&version=...&id_jugador=...
@@ -350,6 +350,7 @@ router.get('/records-por-jugada', async (req, res) => {
       .select('*')
       .order('jugada', { ascending: true })
       .order('puntaje', { ascending: false })
+      .order('fechahora', { ascending: true })
       .range(pagina.offset, pagina.offset + pagina.limit - 1);
 
     if (jugada !== undefined) consulta = consulta.eq('jugada', Number(jugada));
@@ -366,8 +367,8 @@ router.get('/records-por-jugada', async (req, res) => {
 });
 
 // POST /palabras_rotas/records-por-jugada
-// Usa la restricción UNIQUE ya existente. La comparación de mejor puntaje
-// se realiza en Godot antes de llamar, según el diseño acordado.
+// La función SQL incorpora/actualiza el resultado y recorta a 10 registros
+// globales para esa jugada dentro de una única transacción.
 router.post('/records-por-jugada', async (req, res) => {
   const body = req.body;
   if (!esObjeto(body)) return errorRespuesta(res, 400, 'El cuerpo debe ser un objeto JSON.');
@@ -384,28 +385,30 @@ router.post('/records-por-jugada', async (req, res) => {
     if (errorJugador) throw errorJugador;
     if (!jugador || jugador.activo === false) return errorRespuesta(res, 404, 'La identidad no existe o está inactiva.');
 
-    const registro = {
-      id_jugador: jugador.id_jugador,
-      jugada: body.jugada,
-      puntaje: body.puntaje,
-      version: body.version.trim(),
-      fechahora: fecha
-    };
-
-    const { data, error } = await supabase
-      .from(TABLA_RECORDS)
-      .upsert([registro], { onConflict: 'id_jugador,jugada,version' })
-      .select()
-      .single();
+    const { data, error } = await supabase.rpc('registrar_record_por_jugada', {
+      p_id_jugador: jugador.id_jugador,
+      p_jugada: body.jugada,
+      p_puntaje: body.puntaje,
+      p_version: body.version.trim(),
+      p_fechahora: fecha
+    });
 
     if (error) throw error;
+    if (!data || typeof data !== 'object') {
+      throw new Error('La función registrar_record_por_jugada devolvió una respuesta inválida.');
+    }
+
     return res.status(200).json({
-      mensaje: 'Record por jugada insertado o actualizado',
-      data: presentarRegistro(data)
+      mensaje: data.conservado
+        ? 'Record procesado y conservado'
+        : 'El resultado no quedó entre los 10 registros conservados para esta jugada',
+      conservado: data.conservado === true,
+      motivo: data.motivo || null,
+      data: data.registro ? presentarRegistro(data.registro) : null
     });
   } catch (error) {
     console.error('[PALABRAS_ROTAS] Error en POST /records-por-jugada:', error);
-    return errorRespuesta(res, 500, 'No se pudo guardar el record por jugada.', error.message);
+    return errorRespuesta(res, 500, 'No se pudo procesar el record por jugada.', error.message);
   }
 });
 
